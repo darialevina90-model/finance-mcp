@@ -8,6 +8,7 @@ Data source: SEC EDGAR XBRL "company facts" API. Free, no API key,
 but the SEC requires a User-Agent header that says who is calling.
 """
 
+import asyncio
 import os
 from datetime import date, datetime, timezone
 
@@ -98,6 +99,15 @@ mcp = MCPServer("finance")
 
 # Ticker -> company info, filled on first use so we download the list once.
 _ticker_cache: dict[str, dict] = {}
+# Stops parallel requests from downloading the ticker list several times.
+_ticker_lock = asyncio.Lock()
+
+# Fields shown in the side-by-side comparison table.
+COMPARE_FIELDS = [
+    "ticker", "company", "fiscal_year_end", "price", "market_cap",
+    "enterprise_value", "net_debt", "revenue", "revenue_growth_yoy",
+    "net_margin", "pe", "ev_to_revenue",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -125,10 +135,11 @@ async def _get_sec_json(client: httpx.AsyncClient, url: str) -> dict:
 
 async def _lookup_cik(client: httpx.AsyncClient, ticker: str) -> tuple[str, str]:
     """Convert a ticker (NVDA) into the SEC's company ID (CIK) and name."""
-    if not _ticker_cache:
-        data = await _get_sec_json(client, TICKER_MAP_URL)
-        for row in data.values():
-            _ticker_cache[row["ticker"].upper()] = row
+    async with _ticker_lock:
+        if not _ticker_cache:
+            data = await _get_sec_json(client, TICKER_MAP_URL)
+            for row in data.values():
+                _ticker_cache[row["ticker"].upper()] = row
 
     row = _ticker_cache.get(ticker.upper().replace(".", "-"))
     if row is None:
@@ -318,6 +329,14 @@ async def _calc_multiples(client: httpx.AsyncClient, ticker: str) -> dict:
         notes.append("No debt tags found in the 10-K; debt assumed to be 0.")
     cash = (latest["cash_and_equivalents"] or 0) + (latest["short_term_investments"] or 0)
     net_debt = debt - cash  # negative = net cash position
+    if latest["short_term_investments"] is None:
+        # Some companies tag marketable securities with a company-specific
+        # (custom) XBRL tag, which the SEC company facts API does not include.
+        notes.append(
+            f"{fin['ticker']}: no short-term investments found in standard SEC tags "
+            "(the company may use a custom tag). Cash may be understated and "
+            "net debt overstated; check the balance sheet."
+        )
     enterprise_value = market_cap + net_debt
 
     eps = latest["eps_diluted"]
@@ -393,6 +412,51 @@ async def calc_multiples(ticker: str) -> dict:
     """
     async with httpx.AsyncClient(timeout=20) as client:
         return await _calc_multiples(client, ticker)
+
+
+@mcp.tool()
+async def compare_companies(tickers: list[str]) -> dict:
+    """Compare valuation multiples side by side for 2 to 4 US public companies.
+
+    For each company returns price, market cap, enterprise value, net debt
+    (negative = net cash), revenue, revenue growth, net margin, P/E and
+    EV/Revenue, based on the latest full fiscal year (SEC EDGAR) and the
+    current share price (Finnhub). Companies that fail (e.g. unknown ticker)
+    are listed under "errors" and the rest are still returned.
+    Note: fiscal year ends can differ between companies.
+
+    Args:
+        tickers: 2 to 4 US stock tickers, for example ["NVDA", "AMD", "INTC"].
+    """
+    # Clean input: trim, uppercase, drop blanks and duplicates, keep order.
+    cleaned = list(dict.fromkeys(t.strip().upper() for t in tickers if t.strip()))
+    if not 2 <= len(cleaned) <= 4:
+        raise ValueError("Provide between 2 and 4 different tickers.")
+
+    # Fetch all companies in parallel instead of one after another.
+    async with httpx.AsyncClient(timeout=30) as client:
+        results = await asyncio.gather(
+            *(_calc_multiples(client, t) for t in cleaned),
+            return_exceptions=True,  # one bad ticker must not sink the rest
+        )
+
+    companies, errors, notes = [], [], set()
+    for ticker, result in zip(cleaned, results):
+        if isinstance(result, Exception):
+            errors.append({"ticker": ticker, "error": str(result)})
+        else:
+            companies.append({field: result[field] for field in COMPARE_FIELDS})
+            notes.update(result["notes"])
+
+    if not companies:
+        raise RuntimeError(f"No company could be processed: {errors}")
+
+    return {
+        "companies": companies,
+        "errors": errors,
+        "sources": "SEC EDGAR (financials), Finnhub (price)",
+        "notes": sorted(notes),
+    }
 
 
 # ---------------------------------------------------------------------------
