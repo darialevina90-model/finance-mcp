@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "finance": {
+      "command": "/Users/YOUR_MAC_USER/.local/bin/uv",
+      "args": [
+        "--directory",
+        "/Users/YOUR_MAC_USER/Projects/finance-mcp",
+        "run",
+        "server.py"
+      ],
+      "env": {
+        "SEC_USER_AGENT": "Your Name you@example.com",
+        "FINNHUB_API_KEY": "your_finnhub_key"
+      }
+    }
+  }
+}
