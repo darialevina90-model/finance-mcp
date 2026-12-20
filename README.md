@@ -51,7 +51,7 @@ Requirements: [uv](https://docs.astral.sh/uv/), [Claude Desktop](https://claude.
 
 1. **Clone and install**
    ```bash
-   git clone https://github.com/YOUR_GITHUB_USERNAME/finance-mcp.git
+   git clone https://github.com/darialevina90-model/finance-mcp.git
    cd finance-mcp
    uv sync
    ```
@@ -85,3 +85,7 @@ Requirements: [uv](https://docs.astral.sh/uv/), [Claude Desktop](https://claude.
 Python 3.12, the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (`MCPServer`, formerly FastMCP), httpx and uv. Built with Claude.
 
 Daria Levina, CFA
+
+## License
+
+MIT. See [LICENSE](LICENSE).
